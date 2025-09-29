@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Strategy: EMA50/200 + RSI + MACD + Fib Golden Zone + ATR — Scanner</title>
+<script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{--bg:#071024;--card:#0f1724;--muted:#9fb0c8;--text:#e6f2ff}
+body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,Segoe UI,Roboto,Arial}
+.wrap{max-width:1200px;margin:12px auto;padding:12px}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+h1{font-size:18px;margin:0}
+.controls{display:grid;grid-template-columns:repeat(12,1fr);gap:8px}
+.c{grid-column:auto/span 3}
+@media(max-width:900px){.c{grid-column:auto/span 6}}
+@media(max-width:600px){.c{grid-column:auto/span 12}}
+.card{background:var(--card);border-radius:12px;padding:12px;border:1px solid #122033}
+.button-row{display:flex;gap:8px;align-items:center}
+.small{font-size:13px;color:var(--muted)}
+#chart{height:420px}
+.list{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:10px}
+@media(max-width:980px){.list{grid-template-columns:1fr}}
+.coin{padding:10px;border-radius:10px;border:1px solid #17283a;background:linear-gradient(180deg,#071422,#081826);display:flex;flex-direction:column;gap:8px}
+.pill{display:inline-block;padding:4px 8px;border-radius:999px;font-size:12px}
+.pill.long{background:#063;color:#bfffe0}
+.pill.short{background:#600;color:#ffdede}
+.muted{color:var(--muted)}
+.keterangan-inline{margin-top:8px;padding:10px;border-radius:8px;background:#071826;border:1px solid #123045}
+textarea{width:100%;height:120px;border-radius:8px;background:#071822;color:var(--text);border:1px solid #123045;padding:8px}
+.footer{margin-top:12px;color:var(--muted);font-size:13px;text-align:center}
+.hr{height:1px;background:#0d1c32;margin:8px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Strategy Scanner — EMA50/200 + RSI + MACD + Fib Golden Zone + ATR</h1>
+    <div class="small muted" id="btcStatus">BTC Trend: —</div>
+  </header>
+
+  <section class="card controls">
+    <div class="c"><label>Timeframe
+      <select id="tf"><option value="1h" selected>1h</option><option value="4h">4h</option><option value="15m">15m</option></select>
+    </label></div>
+
+    <div class="c"><label>Top N
+      <input id="topN" type="number" min="5" max="200" value="40"></label></div>
+
+    <div class="c"><label>ATR Period
+      <input id="atrP" type="number" min="2" max="100" value="14"></label></div>
+
+    <div class="c"><label>Min Score to Signal
+      <input id="minScore" type="number" min="1" max="10" value="4"></label></div>
+
+    <div class="c" style="grid-column:span 12">
+      <div class="button-row">
+        <button id="startBtn" class="primary">Start Scan</button>
+        <button id="stopBtn">Stop</button>
+        <button id="exportBtn">Export History</button>
+        <div style="margin-left:auto" class="small muted">Status: <span id="status">Idle</span></div>
+      </div>
+
+      <div style="margin-top:12px" class="small muted">
+        <strong>Strategy: follow the flow</strong> — EMA50/200 filter → retrace to Golden Zone (0.5–0.618) or Pocket (0.618–0.65) → confirm with RSI & MACD → entry with SL/TP based on ATR.
+      </div>
+    </div>
+  </section>
+
+  <div class="grid" style="display:grid;grid-template-columns:1fr 380px;gap:12px;margin-top:12px">
+    <div class="card">
+      <div id="chart"></div>
+      <div id="indicatorChart" style="height:120px;margin-top:8px"></div>
+      <div id="chartInfo" class="small muted" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card">
+      <div class="small muted">Signals</div>
+      <div id="list" style="margin-top:8px"></div>
+      <div style="margin-top:8px"><textarea id="scrib" placeholder="Catatan..."></textarea></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:12px">
+    <div style="display:flex;gap:8px;align-items:center">
+      <div class="small muted">History</div>
+      <div style="margin-left:auto"><button id="clearHist">Clear</button></div>
+    </div>
+    <pre id="history" class="muted" style="max-height:200px;overflow:auto;margin-top:8px"></pre>
+  </div>
+
+  <div class="card" style="margin-top:12px">
+    <div style="display:flex;gap:8px;align-items:center">
+      <div class="small muted">Scan Log</div>
+      <div style="margin-left:auto"><button id="clearLog">Clear</button></div>
+    </div>
+    <pre id="scanLog" class="muted" style="max-height:200px;overflow:auto;margin-top:8px"></pre>
+  </div>
+
+  <div class="footer">Built for the step-by-step strategy — public Binance data</div>
+</div>
+
+<audio id="beep"><source src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA="></audio>
+
+<script>
+/* ---------- Helpers ---------- */
+const DOM = s => document.querySelector(s);
+function fmt(n,d=4){ if(!isFinite(n)) return '-'; return Number(n).toLocaleString('id-ID',{maximumFractionDigits:d}); }
+function appendHistoryEntry(s){ const hist = DOM('#history'); const now = new Date().toISOString(); hist.textContent = `${now} • ${s}\n` + hist.textContent; saveHistoryToStorage(); }
+function saveHistoryToStorage(){ localStorage.setItem('strategy_history', DOM('#history').textContent || ''); }
+function loadHistoryFromStorage(){ const v = localStorage.getItem('strategy_history') || ''; DOM('#history').textContent = v; }
+loadHistoryFromStorage();
+
+function appendLog(s){
+  const log = DOM('#scanLog');
+  const now = new Date().toLocaleTimeString();
+  log.textContent = `${now} • ${s}\n` + log.textContent;
+  if(log.textContent.split('\n').length>500) log.textContent = log.textContent.split('\n').slice(0,500).join('\n');
+}
+
+/* ---------- Indicators ---------- */
+function EMA(arr, n){ const out=[]; const k = 2/(n+1); let prev = null; for(let i=0;i<arr.length;i++){ prev = prev===null? arr[i] : (arr[i]-prev)*k + prev; out.push(prev); } return out; }
+function SMA(arr,n){ const o=[]; let s=0; for(let i=0;i<arr.length;i++){ s+=arr[i]; if(i>=n) s-=arr[i-n]; o.push(i>=n-1? s/n : null); } return o; }
+function RSI(closes,p=14){ const out=Array(closes.length).fill(null); let gain=0, loss=0; for(let i=1;i<closes.length;i++){ const d = closes[i]-closes[i-1]; const g = Math.max(d,0), l = Math.max(-d,0); if(i<=p){ gain+=g; loss+=l; if(i===p){ const rs = gain/Math.max(loss,1e-9); out[i]=100 - 100/(1+rs); } } else { gain = (gain*(p-1)+g)/p; loss = (loss*(p-1)+l)/p; const rs = gain/Math.max(loss,1e-9); out[i]=100 - 100/(1+rs); } } return out; }
+function MACD(closes, fast=12, slow=26, signal=9){
+  const emaFast = EMA(closes, fast), emaSlow = EMA(closes, slow);
+  const macd = closes.map((c,i)=> (emaFast[i] && emaSlow[i]) ? (emaFast[i] - emaSlow[i]) : null);
+  const sig = EMA(macd.filter(v=>v!==null), signal);
+  // build aligned signal array
+  const signalArr = Array(closes.length).fill(null);
+  let sIdx = 0;
+  for(let i=0;i<closes.length;i++){
+    if(macd[i]===null) continue;
+    if(sIdx < sig.length) { signalArr[i] = sig[sIdx]; sIdx++; }
+  }
+  return { macd, signal: signalArr, hist: closes.map((c,i)=> (macd[i]!==null && signalArr[i]!==null) ? macd[i]-signalArr[i] : null) };
+}
+
+/* Fib retracement helper */
+function fibRetrace(high, low){
+  const diff = high - low;
+  return { '0': high, '0.236': high-0.236*diff, '0.382': high-0.382*diff, '0.5': high-0.5*diff, '0.618': high-0.618*diff, '0.65': high-0.65*diff, '1.0': low };
+}
+function fibExtension(high, low){ const diff = high - low; return high + 1.618*diff; }
+
+/* candlestick patterns */
+function isBullEngulfing(op1,cl1,op2,cl2){ return cl2>op2 && cl1<op1 && cl2>op1 && op2<cl1; }
+function isBearEngulfing(op1,cl1,op2,cl2){ return cl2<op2 && cl1>op1 && cl2<op1 && op2>cl1; }
+function isPinBar(op,hi,lo,cl){ const body = Math.abs(cl-op); const total = hi-lo; if(total===0) return false; const tail = Math.min(Math.abs(op-lo), Math.abs(cl-lo)); const head = Math.min(Math.abs(hi-op), Math.abs(hi-cl)); return (body/total < 0.35) && (Math.max(head,tail)/total > 0.55); }
+
+/* divergence detection simple (RSI) */
+function detectRSIDivergence(closes, rsi){
+  const n = closes.length;
+  if(n < 14) return null;
+  const peaks = [], troughs = [];
+  for(let i=2;i<n-2;i++){
+    if(closes[i] > closes[i-1] && closes[i] > closes[i+1]) peaks.push({i, v: closes[i], r: rsi[i]});
+    if(closes[i] < closes[i-1] && closes[i] < closes[i+1]) troughs.push({i, v: closes[i], r: rsi[i]});
+  }
+  const lp = peaks.slice(-2), lt = troughs.slice(-2);
+  if(lp.length>=2){
+    const p1 = lp[0], p2 = lp[1];
+    if(p2.v > p1.v && p2.r < p1.r) return {type:'bear_div', idx: p2.i};
+  }
+  if(lt.length>=2){
+    const t1 = lt[0], t2 = lt[1];
+    if(t2.v < t1.v && t2.r > t1.r) return {type:'bull_div', idx: t2.i};
+  }
+  return null;
+}
+
+/* ATR simple */
+function ATR(highs, lows, p=14){
+  const trs = [];
+  for(let i=0;i<highs.length;i++){
+    if(i===0) trs.push(highs[i]-lows[i]);
+    else trs.push(Math.max(highs[i]-lows[i], Math.abs(highs[i]- (closes[i-1]||0) ), Math.abs(lows[i]- (closes[i-1]||0))));
+  }
+  // fallback: simple range average
+  const out = [];
+  for(let i=0;i<trs.length;i++){
+    const slice = trs.slice(Math.max(0,i-p+1), i+1);
+    out.push(slice.reduce((a,b)=>a+b,0)/slice.length);
+  }
+  return out;
+}
+
+/* ---------- Chart init ---------- */
+let chart=null, candleSeries=null, ema50Series=null, ema200Series=null;
+let rsiChart=null, rsiSeries=null, macdChart=null, macdSeries=null;
+function initCharts(){
+  if(chart) return;
+  const el = DOM('#chart');
+  chart = LightweightCharts.createChart(el, { width: el.clientWidth, height:420, layout:{backgroundColor:'#071024',textColor:'#cfeefc'}, rightPriceScale:{borderVisible:false}, timeScale:{borderVisible:false} });
+  candleSeries = chart.addCandlestickSeries({ upColor:'#16a34a', downColor:'#ef4444', wickUpColor:'#16a34a', wickDownColor:'#ef4444', borderVisible:false });
+  ema50Series = chart.addLineSeries({ color:'#38bdf8', lineWidth:2 });
+  ema200Series = chart.addLineSeries({ color:'#f97316', lineWidth:2 });
+
+  const indEl = DOM('#indicatorChart');
+  rsiChart = LightweightCharts.createChart(indEl, { width: indEl.clientWidth, height:120, layout:{backgroundColor:'#071024',textColor:'#cfeefc'}, rightPriceScale:{visible:false}, timeScale:{visible:false} });
+  rsiSeries = rsiChart.addLineSeries({ lineWidth:2 });
+}
+
+/* ---------- Binance helpers ---------- */
+async function fetchJson(url){ const r = await fetch(url); if(!r.ok) throw new Error('HTTP '+r.status); return await r.json(); }
+function mapTfToBinance(tf){ const m={'1m':'1m','5m':'5m','15m':'15m','30m':'30m','1h':'1h','4h':'4h','1d':'1d'}; return m[tf]||'1h'; }
+async function getKlines(symbol, interval='1h', limit=500){
+  const url = `https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
+  const raw = await fetchJson(url);
+  return raw.map(r=>({ time: Math.floor(r[0]/1000), open:+r[1], high:+r[2], low:+r[3], close:+r[4], vol:+r[5] }));
+}
+
+/* ---------- Analyzer implementing the flow ---------- */
+async function analyzeSymbol(symbol, tf='1h', limit=500){
+  try{
+    const kl = await getKlines(symbol, mapTfToBinance(tf), Math.min(1000, limit));
+    if(!kl || kl.length < 30) return null;
+    const opens = kl.map(k=>k.open), highs = kl.map(k=>k.high), lows = kl.map(k=>k.low), closes = kl.map(k=>k.close), times = kl.map(k=>k.time);
+
+    const ema50 = EMA(closes,50), ema200 = EMA(closes,200);
+    const rsi = RSI(closes,14);
+    const mac = MACD(closes,12,26,9);
+
+    // 1) Trend filter by EMA50/EMA200 on confirm TF (we use last candle)
+    const last = closes.length - 1;
+    const trendLong = ema50[last] && ema200[last] && ema50[last] > ema200[last];
+    const trendShort = ema50[last] && ema200[last] && ema50[last] < ema200[last];
+
+    // 2) Find swing high/low on lookback to use fib retrace (we use highest high & lowest low in lookback window)
+    const lookback = Math.min(100, Math.floor(closes.length / 2));
+    const sliceH = Math.max(...highs.slice(-lookback));
+    const sliceL = Math.min(...lows.slice(-lookback));
+    const fibs = fibRetrace(sliceH, sliceL);
+    const pocketTop = fibs['0.618'], pocketBot = fibs['0.65'];
+    const zoneTop = fibs['0.5'], zoneBot = fibs['0.618'];
+
+    const price = closes[last];
+    const inPocket = price <= pocketTop && price >= pocketBot;
+    const inZone = price <= zoneTop && price >= zoneBot;
+
+    // 3) Candlestick confirmation (on recent bar)
+    let goldenCandle = false, candleType = null;
+    const pIdx = last-1;
+    if(pIdx >= 1){
+      const op1 = opens[pIdx-1], cl1 = closes[pIdx-1], op2 = opens[pIdx], cl2 = closes[pIdx];
+      if(isBullEngulfing(op1,cl1,op2,cl2) && closes[pIdx] >= zoneBot && closes[pIdx] <= zoneTop){ goldenCandle = true; candleType = 'bull_engulf'; }
+      if(isBearEngulfing(op1,cl1,op2,cl2) && closes[pIdx] >= zoneBot && closes[pIdx] <= zoneTop){ goldenCandle = true; candleType = 'bear_engulf'; }
+      const lastBar = kl[last];
+      if(isPinBar(lastBar.open,lastBar.high,lastBar.low,lastBar.close) && lastBar.close >= zoneBot && lastBar.close <= zoneTop){ goldenCandle = true; candleType = 'pinbar'; }
+    }
+
+    // 4) Divergence (RSI)
+    const div = detectRSIDivergence(closes, rsi);
+
+    // 5) ATR for SL/TP (use average true range simple)
+    const atrP = +DOM('#atrP').value || 14;
+    const ranges = [];
+    for(let i=Math.max(0, closes.length-atrP); i<closes.length; i++) ranges.push(highs[i]-lows[i]);
+    const atr = ranges.reduce((a,b)=>a+b,0)/Math.max(1,ranges.length);
+
+    // 6) Scoring based on the flow - only count relevant checks
+    let score = 0;
+    // require trend alignment first: if trend is neutral (can't decide), we still may consider divergence but give less weight
+    if(trendLong) score += 1;
+    if(trendShort) score += 1;
+
+    if(inPocket) score += 2;
+    if(inZone) score += 1;
+    if(goldenCandle) score += 2;
+    if(div) score += 2;
+
+    // MACD confirmation: check last cross
+    const macdLast = mac.macd[last], macdPrev = mac.macd[last-1];
+    const sigLast = mac.signal[last], sigPrev = mac.signal[last-1];
+    let macdBullCross = false, macdBearCross = false;
+    if(macdPrev!==null && sigPrev!==null && macdLast!==null && sigLast!==null){
+      if(macdPrev <= sigPrev && macdLast > sigLast) macdBullCross = true;
+      if(macdPrev >= sigPrev && macdLast < sigLast) macdBearCross = true;
+    }
+    if(macdBullCross) score += 1;
+    if(macdBearCross) score += 1;
+
+    // decide side
+    let side = 'queue';
+    const minScore = +DOM('#minScore').value || 4;
+    if(score >= minScore){
+      if(trendLong && (macdBullCross || (div && div.type==='bull_div') || goldenCandle && candleType==='bull_engulf')) side = 'long';
+      else if(trendShort && (macdBearCross || (div && div.type==='bear_div') || goldenCandle && candleType==='bear_engulf')) side = 'short';
+      else {
+        // if trend not clear: choose based on strongest local signal
+        if(div && div.type==='bull_div') side = 'long';
+        if(div && div.type==='bear_div') side = 'short';
+        if(side==='queue'){
+          // fallback to EMA slope
+          const n = Math.min(10, closes.length-1);
+          const slope = ema50[last] - ema50[Math.max(0,last-n)];
+          side = slope > 0 ? 'long' : 'short';
+        }
+      }
+    }
+
+    // SL/TP using ATR
+    let entry = price, sl = null, tp1 = null, tp2 = null, tp3 = null;
+    if(side === 'long'){
+      sl = entry - atr*1.5;
+      tp1 = entry + atr*1.5;
+      tp2 = entry + atr*3;
+      tp3 = fibExtension(sliceH, sliceL);
+    } else if(side === 'short'){
+      sl = entry + atr*1.5;
+      tp1 = entry - atr*1.5;
+      tp2 = entry - atr*3;
+      tp3 = sliceH - (fibExtension(sliceH, sliceL) - sliceH); // symmetric approx
+    }
+
+    return {
+      symbol, tf, times, opens, highs, lows, closes, ema50, ema200, rsi, mac, trendLong, trendShort,
+      inPocket, inZone, goldenCandle, candleType, div, score, side, entry, sl, tp1, tp2, tp3, atr, sliceH, sliceL
+    };
+
+  }catch(e){
+    console.warn('analyzeSymbol err', e);
+    return null;
+  }
+}
+
+/* ---------- Render & UI ---------- */
+const store = new Map();
+function renderCard(item){
+  const el = DOM('#list');
+  const div = document.createElement('div'); div.className='coin';
+  const pill = `<span class="pill ${item.side==='long'?'long':'short'}">${item.side.toUpperCase()}</span>`;
+  div.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><strong>${item.symbol}</strong><div>${pill}</div></div>
+    <div class="small muted">Score: ${item.score} • Entry: ${fmt(item.entry)}</div>
+    <div class="small muted">SL: ${fmt(item.sl)} • TP1: ${fmt(item.tp1)}</div>
+    <div style="margin-top:6px;display:flex;gap:8px">
+      <button class="view" data-s="${item.symbol}">Lihat chart</button>
+      <button class="save" data-s="${item.symbol}">Simpan</button>
+    </div>
+    <div class="keterangan-inline" style="display:none"></div>`;
+  el.appendChild(div);
+  const view = div.querySelector('.view'); const save = div.querySelector('.save'); const kbox = div.querySelector('.keterangan-inline');
+  view.onclick = ()=>{ loadChartFor(item.symbol); showDetailsInline(item, kbox); };
+  save.onclick = ()=>{ appendHistoryEntry(`${item.symbol} • ${item.side} • score ${item.score}`); alert('saved to history'); };
+}
+
+/* ---------- Chart loader ---------- */
+async function loadChartFor(symbol){
+  const it = store.get(symbol);
+  if(!it) return alert('Data belum tersedia');
+  initCharts();
+  const data = it.closes.map((c,i)=>({ time: it.times[i], open: it.opens[i], high: it.highs[i], low: it.lows[i], close: it.closes[i] }));
+  candleSeries.setData(data);
+  const em50 = it.ema50.map((v,i)=> v? {time: it.times[i], value: v}: null).filter(Boolean);
+  const em200 = it.ema200.map((v,i)=> v? {time: it.times[i], value: v}: null).filter(Boolean);
+  ema50Series.setData(em50); ema200Series.setData(em200);
+
+  // draw price lines
+  try{
+    if(it.entry) candleSeries.createPriceLine({ price: it.entry, color:'#3b82f6', title:'ENTRY' });
+    if(it.sl) candleSeries.createPriceLine({ price: it.sl, color:'#ef4444', title:'SL' });
+    if(it.tp1) candleSeries.createPriceLine({ price: it.tp1, color:'#a7f3d0', title:'TP1' });
+    if(it.tp2) candleSeries.createPriceLine({ price: it.tp2, color:'#6ee7b7', title:'TP2' });
+    if(it.tp3) candleSeries.createPriceLine({ price: it.tp3, color:'#22c55e', title:'TP3' });
+  }catch(e){}
+
+  // RSI overlay
+  const rsiData = it.rsi.map((v,i)=> v? { time: it.times[i], value: v} : null).filter(Boolean);
+  rsiSeries.setData(rsiData);
+  DOM('#chartInfo').innerText = `${symbol} • Side: ${it.side} • Score: ${it.score} • ATR: ${fmt(it.atr,6)}`;
+}
+
+/* ---------- Inline details ---------- */
+function showDetailsInline(item, container){
+  container.style.display = container.style.display==='none' ? 'block' : 'none';
+  if(container.style.display === 'block'){
+    const lines = [];
+    lines.push(`<div class="small muted">Trend Long: ${item.trendLong? 'Yes' : 'No'} • Trend Short: ${item.trendShort? 'Yes' : 'No'}</div>`);
+    lines.push(`<div class="small muted">Golden Pocket: ${item.inPocket? 'Yes' : 'No'} • Golden Zone: ${item.inZone? 'Yes' : 'No'}</div>`);
+    lines.push(`<div class="small muted">Candlestick: ${item.goldenCandle? item.candleType : 'No'}</div>`);
+    lines.push(`<div class="small muted">Divergence: ${item.div? item.div.type : 'No'}</div>`);
+    lines.push(`<div class="small muted hr"></div>`);
+    lines.push(`<div class="small muted">Entry: ${fmt(item.entry)} • SL: ${fmt(item.sl)} • TP1: ${fmt(item.tp1)} • TP2: ${fmt(item.tp2)} • TP3: ${fmt(item.tp3)}</div>`);
+    container.innerHTML = lines.join('');
+  } else container.innerHTML = '';
+}
+
+/* ---------- Scan loop with detailed log ---------- */
+let abort=false;
+DOM('#startBtn').addEventListener('click', ()=>{ DOM('#startBtn').disabled=true; startScan(); });
+DOM('#stopBtn').addEventListener('click', ()=>{ abort=true; DOM('#startBtn').disabled=false; DOM('#status').innerText='Stopped'; });
+DOM('#clearHist').addEventListener('click', ()=>{ if(confirm('Clear history?')){ DOM('#history').textContent=''; saveHistoryToStorage(); } });
+DOM('#clearLog').addEventListener('click', ()=>{ DOM('#scanLog').textContent=''; });
+
+DOM('#exportBtn').addEventListener('click', ()=>{ const blob = new Blob([DOM('#history').textContent||''],{type:'text/plain'}); const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='strategy_history.txt'; a.click(); URL.revokeObjectURL(a.href); });
+
+async function startScan(){
+  try{
+    abort=false; DOM('#status').innerText='Scanning...';
+    const tf = DOM('#tf').value || '1h';
+    const topN = +DOM('#topN').value || 40;
+    const tickers = await fetchJson('https://fapi.binance.com/fapi/v1/ticker/24hr');
+    const usdt = tickers.filter(t => t.symbol && t.symbol.endsWith('USDT')).map(t => ({symbol: t.symbol, vol: +t.quoteVolume || 0}));
+    usdt.sort((a,b)=>b.vol - a.vol);
+    const coins = usdt.slice(0, topN);
+    DOM('#list').innerHTML = ''; store.clear();
+
+    for(const c of coins){
+      if(abort) break;
+      appendLog('Scanning ' + c.symbol);
+      try{
+        const res = await analyzeSymbol(c.symbol, tf, 500);
+        if(!res){ appendLog(c.symbol + ' — insufficient data'); await new Promise(r=>setTimeout(r,120)); continue; }
+        // build log detail
+        const details = [];
+        details.push('Golden Cross: ' + (res.ema50[res.ema50.length-1] > res.ema200[res.ema200.length-1] ? 'Yes' : 'No'));
+        details.push('Golden Pocket: ' + (res.inPocket ? 'Yes' : 'No'));
+        details.push('Golden Zone: ' + (res.inZone ? 'Yes' : 'No'));
+        details.push('Candlestick: ' + (res.goldenCandle ? res.candleType : 'No'));
+        details.push('Divergence: ' + (res.div ? res.div.type : 'No'));
+        details.push('MACD cross: ' + ((res.mac && res.mac.macd[res.mac.macd.length-1] > res.mac.signal[res.mac.signal.length-1]) ? 'Bull' : 'Bear/None'));
+        details.push('Score: ' + res.score);
+        details.push('Side: ' + res.side.toUpperCase());
+        appendLog(`${res.symbol} → ${details.join(' • ')}`);
+
+        // Save to UI if meets criteria
+        if(res.score >= +DOM('#minScore').value && res.side !== 'queue'){
+          store.set(res.symbol, res);
+          renderCard(res);
+        }
+        await new Promise(r=>setTimeout(r,120));
+      }catch(e){ console.warn('scan coin err', e); appendLog(c.symbol + ' — error'); }
+    }
+
+    DOM('#status').innerText = 'Scan complete';
+    DOM('#startBtn').disabled=false;
+  }catch(e){
+    console.error(e); DOM('#status').innerText = 'Error'; DOM('#startBtn').disabled=false;
+  }
+}
+
+/* responsive */
+window.addEventListener('resize', ()=>{ try{ if(chart) chart.resize(DOM('#chart').clientWidth, 420); if(rsiChart) rsiChart.resize(DOM('#indicatorChart').clientWidth, 120); }catch(e){} });
+
+</script>
+</body>
+</html>
